@@ -20,6 +20,8 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Build page
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
         run: |
           mkdir site
           cat > build.mjs <<'JS'
@@ -33,19 +35,29 @@ jobs:
           ];
           const esc = v => String(v).replace(/[&<>"']/g, c =>
             ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+          const token = process.env.APIFY_TOKEN;
+          if (!token) throw new Error('ضيف APIFY_TOKEN في Secrets');
+          const API = 'https://api.apify.com/v2/acts/instagram-data-api~instagram-trending-audio/run-sync-get-dataset-items';
           let ok = 0, sections = '';
           for (const [lang, country, code] of COUNTRIES) {
-            let items;
+            let items = '<li class="err">مفيش بيانات للبلد دي</li>';
             try {
-              const res = await fetch('https://rss.marketingtools.apple.com/api/v2/' + code +
-                '/music/most-played/10/songs.json', { signal: AbortSignal.timeout(30000) });
+              const res = await fetch(API, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                body: JSON.stringify({ countries: [code.toUpperCase()], maxSoundsPerCountry: 6 }),
+                signal: AbortSignal.timeout(300000)
+              });
               if (!res.ok) throw new Error('HTTP ' + res.status);
-              const songs = (await res.json()).feed.results;
-              items = songs.map((s, i) =>
-                `<li><b>${i + 1}</b><a href="${esc(s.url)}" target="_blank" rel="noopener">` +
-                `<span dir="auto">${esc(s.name)}</span><small dir="auto">${esc(s.artistName)}</small></a></li>`
-              ).join('');
-              ok++;
+              const sounds = (await res.json()).filter(x => x.title && x.url);
+              if (sounds.length) {
+                items = sounds.map((s, i) =>
+                  `<li><b>${i + 1}</b><a href="${esc(s.url)}" target="_blank" rel="noopener">` +
+                  `<span dir="auto">${esc(s.title)}</span><small dir="auto">${esc(s.artist || '')}` +
+                  `${s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''}</small></a></li>`
+                ).join('');
+                ok++;
+              }
             } catch (e) {
               console.log(code + ': ' + e.message);
               items = '<li class="err">مقدرتش أجيب البيانات</li>';
@@ -57,7 +69,7 @@ jobs:
           const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
           writeFileSync('site/index.html', `<!DOCTYPE html><html lang="ar" dir="rtl"><head>
           <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>أغاني الترند</title><style>
+          <title>أصوات الريلز الترند</title><style>
           body{font-family:system-ui,Tahoma,sans-serif;background:#0f1720;color:#eef2f6;margin:0;padding:16px}
           header,main{max-width:1000px;margin:auto}h1{margin:0}p{color:#9fb0c0}
           main{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
@@ -65,8 +77,8 @@ jobs:
           ol{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;padding:8px 0;border-top:1px solid #2b3a4b}
           li b{min-width:1.6em;color:#6fb1ff}a{color:inherit;text-decoration:none;min-width:0}
           span,small{display:block}small{color:#9fb0c0}.err{color:#ffb4a9}
-          </style></head><body><header><h1>أغاني الترند</h1>
-          <p>آخر تحديث: ${today} · المصدر: Apple Music</p></header><main>${sections}</main></body></html>`);
+          </style></head><body><header><h1>أصوات الريلز الترند</h1>
+          <p>آخر تحديث: ${today} · المصدر: Instagram Reels (Apify)</p></header><main>${sections}</main></body></html>`);
           JS
           node build.mjs
       - uses: actions/upload-pages-artifact@v5
