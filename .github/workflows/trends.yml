@@ -28,48 +28,61 @@ jobs:
           import { writeFileSync } from 'node:fs';
           const COUNTRIES = [
             ['العربي','مصر','eg'], ['العربي','السعودية','sa'],
-            ['الفرنساوي','فرنسا','fr'], ['الفرنساوي','المغرب','ma'],
-            ['الإسباني','المكسيك','mx'], ['الإسباني','إسبانيا','es'],
-            ['الأردو','باكستان','pk'],
-            ['الماليزي','ماليزيا','my'], ['الإندونيسي','إندونيسيا','id']
+            ['الأمريكي','أمريكا','us'],
+            ['الماليزي','ماليزيا','my'],
+            ['الفرنساوي','فرنسا','fr'],
+            ['الإسباني','المكسيك','mx'],
+            ['الهندي','الهند','in']
           ];
+          // البلاد اللي ترند الريلز متاح ليها، والباقي من Apple Music
+          const REELS = ['us', 'my', 'fr', 'mx'];
           const esc = v => String(v).replace(/[&<>"']/g, c =>
             ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
           const token = process.env.APIFY_TOKEN;
-          if (!token) throw new Error('ضيف APIFY_TOKEN في Secrets');
+          if (!token) console.log('APIFY_TOKEN مش موجود: كل البلاد هتتعرض من Apple Music');
           const API = 'https://api.apify.com/v2/acts/instagram-data-api~instagram-trending-audio/run-sync-get-dataset-items';
+          const li = (i, url, name, sub) =>
+            `<li><b>${i + 1}</b><a href="${esc(url)}" target="_blank" rel="noopener">` +
+            `<span dir="auto">${esc(name)}</span><small dir="auto">${esc(sub)}</small></a></li>`;
+          async function reels(code) {
+            const res = await fetch(API, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+              body: JSON.stringify({ countries: [code.toUpperCase()], maxSoundsPerCountry: 6 }),
+              signal: AbortSignal.timeout(300000)
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return (await res.json()).filter(x => x.title && x.url).map((s, i) =>
+              li(i, s.url, s.title, (s.artist || '') +
+                (s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''))).join('');
+          }
+          async function apple(code) {
+            const res = await fetch('https://rss.marketingtools.apple.com/api/v2/' + code +
+              '/music/most-played/10/songs.json', { signal: AbortSignal.timeout(30000) });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return (await res.json()).feed.results.map((s, i) => li(i, s.url, s.name, s.artistName)).join('');
+          }
           let ok = 0, sections = '';
           for (const [lang, country, code] of COUNTRIES) {
-            let items = '<li class="err">مفيش بيانات للبلد دي</li>';
-            try {
-              const res = await fetch(API, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-                body: JSON.stringify({ countries: [code.toUpperCase()], maxSoundsPerCountry: 6 }),
-                signal: AbortSignal.timeout(300000)
-              });
-              if (!res.ok) throw new Error('HTTP ' + res.status);
-              const sounds = (await res.json()).filter(x => x.title && x.url);
-              if (sounds.length) {
-                items = sounds.map((s, i) =>
-                  `<li><b>${i + 1}</b><a href="${esc(s.url)}" target="_blank" rel="noopener">` +
-                  `<span dir="auto">${esc(s.title)}</span><small dir="auto">${esc(s.artist || '')}` +
-                  `${s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''}</small></a></li>`
-                ).join('');
-                ok++;
-              }
-            } catch (e) {
-              console.log(code + ': ' + e.message);
-              items = '<li class="err">مقدرتش أجيب البيانات</li>';
+            let items = '', source = '';
+            if (token && REELS.includes(code)) {
+              try { items = await reels(code); source = 'ريلز إنستجرام'; }
+              catch (e) { console.log('reels ' + code + ': ' + e.message); }
             }
-            sections += `<section><h2>${lang} · ${country}</h2><ol>${items}</ol></section>`;
+            if (!items) {
+              try { items = await apple(code); source = 'Apple Music'; }
+              catch (e) { console.log('apple ' + code + ': ' + e.message); }
+            }
+            if (items) ok++;
+            else items = '<li class="err">مقدرتش أجيب البيانات</li>';
+            sections += `<section><h2>${lang} · ${country}</h2><small>${source}</small><ol>${items}</ol></section>`;
           }
           // لو كل البلاد فشلت، الصفحة القديمة تفضل منشورة
           if (!ok) throw new Error('كل البلاد فشلت');
           const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
           writeFileSync('site/index.html', `<!DOCTYPE html><html lang="ar" dir="rtl"><head>
           <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>أصوات الريلز الترند</title><style>
+          <title>أغاني الترند</title><style>
           body{font-family:system-ui,Tahoma,sans-serif;background:#0f1720;color:#eef2f6;margin:0;padding:16px}
           header,main{max-width:1000px;margin:auto}h1{margin:0}p{color:#9fb0c0}
           main{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
@@ -77,8 +90,8 @@ jobs:
           ol{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;padding:8px 0;border-top:1px solid #2b3a4b}
           li b{min-width:1.6em;color:#6fb1ff}a{color:inherit;text-decoration:none;min-width:0}
           span,small{display:block}small{color:#9fb0c0}.err{color:#ffb4a9}
-          </style></head><body><header><h1>أصوات الريلز الترند</h1>
-          <p>آخر تحديث: ${today} · المصدر: Instagram Reels (Apify)</p></header><main>${sections}</main></body></html>`);
+          </style></head><body><header><h1>أغاني الترند</h1>
+          <p>آخر تحديث: ${today}</p></header><main>${sections}</main></body></html>`);
           JS
           node build.mjs
       - uses: actions/upload-pages-artifact@v5
