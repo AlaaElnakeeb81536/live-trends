@@ -44,7 +44,7 @@ jobs:
             `<li><b>${i + 1}</b><a href="${esc(url)}" target="_blank" rel="noopener">` +
             `<span dir="auto">${esc(name)}</span><small dir="auto">${esc(sub)}</small></a></li>`;
           const originals = [];  // أصوات أصلية ترند، لسكشن الـ NGOs
-          const keep = (s, url, country) => originals.push({ url, name: s.artist || 'صوت أصلي', country });
+          const keep = (s, url, country) => originals.some(o => o.url === url) || originals.push({ url, name: s.artist || 'صوت أصلي', country });
           async function reels(code, country) {
             const res = await fetch(API, {
               method: 'POST',
