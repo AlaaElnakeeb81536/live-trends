@@ -1,8 +1,10 @@
 name: trends
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   schedule:
-    - cron: '0 7 * * 0'   # كل أحد 07:00 UTC (9 الصبح بتوقيت القاهرة شتاءً)
+    - cron: '30 0 * * 0'   # كل أحد 00:30 UTC (2:30 بالليل بتوقيت القاهرة شتاءً)
 permissions:
   contents: read
   pages: write
@@ -20,123 +22,126 @@ jobs:
       - name: Build page
         env:
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          PAGE_URL: https://alaaelnakeeb81536.github.io/live-trends/
         run: |
           mkdir site
           cat > build.mjs <<'JS'
           import { writeFileSync } from 'node:fs';
           const COUNTRIES = [
-            ['العربي','مصر','eg'],
-            ['الأمريكي','أمريكا','us'],
-            ['الماليزي','ماليزيا','my'],
-            ['الفرنساوي','فرنسا','fr'],
-            ['الإسباني','المكسيك','mx'],
-            ['الهندي','الهند','in'],
-            ['التركي','تركيا','tr']
+            ['العربي','مصر','EG'], ['الأمريكي','أمريكا','US'], ['الماليزي','ماليزيا','MY'],
+            ['الفرنساوي','فرنسا','FR'], ['الإسباني','المكسيك','MX'], ['الهندي','الهند','IN'],
+            ['التركي','تركيا','TR']
           ];
-          // البلاد اللي ترند الريلز متاح ليها، والباقي من Apple Music
-          const REELS = ['us', 'my', 'fr', 'mx', 'tr'];
-          const esc = v => String(v).replace(/[&<>"']/g, c =>
-            ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+          const MAIN = 'instagram-data-api~instagram-trending-audio';   // أمريكا وماليزيا وفرنسا والمكسيك وتركيا
+          const LOCAL = 'automation-lab~instagram-trending-reels-audio'; // مصر والهند (حوالي 65 سنت للتشغيلة)
+          const LOCAL_CODES = ['EG', 'IN'];
           const token = process.env.APIFY_TOKEN;
-          if (!token) console.log('APIFY_TOKEN مش موجود: كل البلاد هتتعرض من Apple Music');
-          const API = 'https://api.apify.com/v2/acts/instagram-data-api~instagram-trending-audio/run-sync-get-dataset-items';
-          const li = (i, url, name, sub) =>
-            `<li><b>${i + 1}</b><a href="${esc(url)}" target="_blank" rel="noopener">` +
-            `<span dir="auto">${esc(name)}</span><small dir="auto">${esc(sub)}</small></a></li>`;
-          const originals = [];  // أصوات أصلية ترند، لسكشن الـ NGOs
-          const keep = (s, url, country) => originals.some(o => o.url === url) || originals.push({ url, name: s.artist || 'صوت أصلي', country });
-          async function reels(code, country) {
-            const res = await fetch(API, {
-              method: 'POST',
+          if (!token) throw new Error('APIFY_TOKEN مش موجود في Secrets');
+          // التعديل على الكود (push) بيبني الصفحة من آخر نتايج من غير ما يصرف رصيد
+          const FRESH = process.env.EVENT !== 'push';
+          const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+
+          async function api(path, body) {
+            const res = await fetch('https://api.apify.com/v2/' + path, {
+              method: body ? 'POST' : 'GET',
               headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-              body: JSON.stringify({ countries: [code.toUpperCase()], maxSoundsPerCountry: 6 }),
+              body: body && JSON.stringify(body),
               signal: AbortSignal.timeout(300000)
             });
             if (!res.ok) throw new Error('HTTP ' + res.status);
-            const rows = (await res.json()).filter(x => x.title && x.url);
-            rows.filter(x => x.isOriginalSound).forEach(x => keep(x, x.url, country));
-            return rows.map((s, i) =>
-              li(i, s.url, s.title, (s.artist || '') +
-                (s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''))).join('');
+            return res.json();
           }
-          async function apple(code) {
-            const res = await fetch('https://rss.marketingtools.apple.com/api/v2/' + code +
-              '/music/most-played/10/songs.json', { signal: AbortSignal.timeout(30000) });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            return (await res.json()).feed.results.map((s, i) => li(i, s.url, s.name, s.artistName)).join('');
-          }
-          // مصر والهند من أداة تانية: طلب واحد للبلدين (حوالي 65 سنت للتشغيلة)
-          async function localReels() {
-            const call = async (url, opts = {}) => {
-              const res = await fetch('https://api.apify.com/v2/' + url, {
-                ...opts,
-                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-                signal: AbortSignal.timeout(90000)
-              });
-              if (!res.ok) throw new Error('HTTP ' + res.status);
-              return res.json();
-            };
-            let run = (await call('acts/automation-lab~instagram-trending-reels-audio/runs?waitForFinish=60&maxTotalChargeUsd=1', {
-              method: 'POST',
-              body: JSON.stringify({ countries: ['EG', 'IN'], maxSounds: 6, topReelsPerSound: 0 })
-            })).data;
-            for (let i = 0; i < 20 && ['READY', 'RUNNING'].includes(run.status); i++)
-              run = (await call('actor-runs/' + run.id + '?waitForFinish=60')).data;
-            console.log('local reels: ' + run.status);
-            const rows = await call('datasets/' + run.defaultDatasetId + '/items');
-            const out = {};
+
+          const data = {};  // code -> { date, items }
+          function add(rows, date) {
+            const found = {};
             for (const x of rows) {
-              if (!x.title || !x.audioUrl) continue;
-              (out[String(x.country).toLowerCase()] ||= []).push(x);
+              const url = x.url || x.audioUrl, code = String(x.country || '').toUpperCase();
+              if (!url || !x.title) continue;
+              (found[code] ||= []).push({ url, title: x.title, artist: x.artist || '', count: x.reelsCount || 0,
+                original: !!(x.isOriginalSound || x.isOriginalAudio) });
             }
-            return out;
+            for (const [code, items] of Object.entries(found))
+              data[code] ||= { date, items: items.slice(0, 6) };
           }
-          let local = {};
-          if (token) {
-            try { local = await localReels(); }
-            catch (e) { console.log('local reels: ' + e.message); }
-          }
-          let ok = 0, sections = '';
-          for (const [lang, country, code] of COUNTRIES) {
-            let items = '', source = '';
-            if (local[code]) {
-              local[code].filter(x => x.isOriginalAudio).forEach(x => keep(x, x.audioUrl, country));
-              items = local[code].map((s, i) => li(i, s.audioUrl, s.isOriginalAudio ? 'صوت أصلي' : s.title,
-                (s.artist || '') + (s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''))).join('');
-              source = 'ريلز إنستجرام';
+
+          if (FRESH) {
+            for (const [, , code] of COUNTRIES.filter(c => !LOCAL_CODES.includes(c[2]))) {
+              try {
+                add(await api(`acts/${MAIN}/run-sync-get-dataset-items`, { countries: [code], maxSoundsPerCountry: 6 }), today());
+              } catch (e) { console.log(code + ': ' + e.message); }
             }
-            console.log(code + ' local rows: ' + (local[code]?.length || 0));
-            if (token && REELS.includes(code)) {
-              try { items = await reels(code, country); source = 'ريلز إنستجرام'; }
-              catch (e) { console.log('reels ' + code + ': ' + e.message); }
-            }
-            if (!items) {
-              try { items = await apple(code); source = 'Apple Music'; }
-              catch (e) { console.log('apple ' + code + ': ' + e.message); }
-            }
-            if (items) ok++;
-            else items = '<li class="err">مقدرتش أجيب البيانات</li>';
-            sections += `<section><h2>${lang} · ${country}</h2><small>${source}</small><ol>${items}</ol></section>`;
+            try {
+              let run = (await api(`acts/${LOCAL}/runs?waitForFinish=60&maxTotalChargeUsd=1`,
+                { countries: LOCAL_CODES, maxSounds: 6, topReelsPerSound: 0 })).data;
+              for (let i = 0; i < 20 && ['READY', 'RUNNING'].includes(run.status); i++)
+                run = (await api(`actor-runs/${run.id}?waitForFinish=60`)).data;
+              add(await api(`datasets/${run.defaultDatasetId}/items`), today());
+            } catch (e) { console.log('EG/IN: ' + e.message); }
           }
-          if (originals.length) {
-            const items = originals.map((o, i) => li(i, o.url, o.name, o.country)).join('');
-            sections += `<section><h2>أصوات أصلية ترند للـ NGOs</h2><small>ريلز إنستجرام · اسمعوا الصوت قبل ما تستخدموه</small><ol>${items}</ol></section>`;
+
+          const missing = () => COUNTRIES.filter(c => !data[c[2]]);
+          // لو بلد مرجعتش: خد آخر نتيجة ريلز كانت منشورة على الصفحة
+          if (missing().length && process.env.PAGE_URL) {
+            try {
+              const res = await fetch(process.env.PAGE_URL + 'data.json', { signal: AbortSignal.timeout(30000) });
+              if (res.ok) for (const [code, v] of Object.entries(await res.json())) data[code] ||= v;
+            } catch (e) { console.log('old page: ' + e.message); }
           }
-          // لو كل البلاد فشلت، الصفحة القديمة تفضل منشورة
-          if (!ok) throw new Error('كل البلاد فشلت');
-          const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+          // ولو لسه ناقصة: دور في تشغيلاتك القديمة على Apify (القراءة ببلاش)
+          if (missing().length) {
+            try {
+              const runs = (await api('actor-runs?desc=1&limit=40&status=SUCCEEDED')).data.items;
+              for (const run of runs) {
+                if (!missing().length) break;
+                try {
+                  add(await api(`datasets/${run.defaultDatasetId}/items?limit=100`),
+                    new Date(run.startedAt).toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }));
+                } catch (e) { console.log('run ' + run.id + ': ' + e.message); }
+              }
+            } catch (e) { console.log('history: ' + e.message); }
+          }
+          for (const [, , code] of COUNTRIES)
+            console.log(code + ' rows: ' + (data[code]?.items.length || 0) + ' ' + (data[code]?.date || ''));
+          if (!COUNTRIES.some(c => data[c[2]])) throw new Error('مفيش أي بيانات ريلز');
+
+          const esc = v => String(v).replace(/[&<>"']/g, c =>
+            ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+          const li = (i, url, name, sub) =>
+            `<li><b>${i + 1}</b><a href="${esc(url)}" target="_blank" rel="noopener">` +
+            `<span dir="auto">${esc(name)}</span><small dir="auto">${esc(sub)}</small></a></li>`;
+          const count = n => n ? ' · ' + Number(n).toLocaleString('en') + ' ريل' : '';
+          const card = (title, note, items) =>
+            `<section><h3>${title}</h3><small>${note}</small><ol>${items || '<li class="err">مفيش بيانات دلوقتي</li>'}</ol></section>`;
+
+          const trends = COUNTRIES.map(([lang, country, code]) => card(`${lang} · ${country}`,
+            data[code] ? 'تحديث ' + esc(data[code].date) : '',
+            data[code]?.items.map((s, i) => li(i, s.url, s.original ? 'صوت أصلي' : s.title, s.artist + count(s.count))).join(''))).join('');
+
+          const ngo = COUNTRIES.map(([lang, country, code]) => {
+            const list = data[code]?.items.filter(s => s.original) || [];
+            return list.length ? card(`${lang} · ${country}`, 'أصوات أصلية',
+              list.map((s, i) => li(i, s.url, s.artist || 'صوت أصلي', 'صوت أصلي' + count(s.count))).join('')) : '';
+          }).join('');
+
+          writeFileSync('site/data.json', JSON.stringify(data));
           writeFileSync('site/index.html', `<!DOCTYPE html><html lang="ar" dir="rtl"><head>
           <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>أغاني الترند</title><style>
+          <title>ترند ريلز إنستجرام</title><style>
           body{font-family:system-ui,Tahoma,sans-serif;background:#0f1720;color:#eef2f6;margin:0;padding:16px}
-          header,main{max-width:1000px;margin:auto}h1{margin:0}p{color:#9fb0c0}
+          header,main,h2,.note{max-width:1000px;margin-left:auto;margin-right:auto}h1{margin:0}p{color:#9fb0c0}
+          h2{margin-top:32px;border-bottom:2px solid #6fb1ff;padding-bottom:8px}
           main{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
-          section{background:#1a2634;border-radius:12px;padding:12px}h2{font-size:1.1rem;margin:0 0 8px}
-          ol{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;padding:8px 0;border-top:1px solid #2b3a4b}
+          section{background:#1a2634;border-radius:12px;padding:12px}h3{font-size:1.05rem;margin:0 0 4px}
+          ol{list-style:none;margin:8px 0 0;padding:0}li{display:flex;gap:10px;padding:8px 0;border-top:1px solid #2b3a4b}
           li b{min-width:1.6em;color:#6fb1ff}a{color:inherit;text-decoration:none;min-width:0}
-          span,small{display:block}small{color:#9fb0c0}.err{color:#ffb4a9}
-          </style></head><body><header><h1>أغاني الترند</h1>
-          <p>آخر تحديث: ${today}</p></header><main>${sections}</main></body></html>`);
+          span,a small{display:block}small,.note{color:#9fb0c0}.err{color:#ffb4a9}
+          </style></head><body><header><h1>ترند ريلز إنستجرام</h1></header>
+          <h2>ترند الريلز</h2><main>${trends}</main>
+          <h2>أصوات ترند للـ NGOs</h2>
+          <p class="note">أصوات أصلية من صنّاع المحتوى، وغالباً حسابات البيزنس تقدر تستخدمها. اسمعوا الصوت وراجعوا إنه متاح لحسابكم قبل الاستخدام.</p>
+          <main>${ngo || '<p class="note">مفيش أصوات أصلية في التحديث ده.</p>'}</main></body></html>`);
           JS
           node build.mjs
       - uses: actions/upload-pages-artifact@v5
