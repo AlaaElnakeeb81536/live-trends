@@ -63,9 +63,46 @@ jobs:
             if (!res.ok) throw new Error('HTTP ' + res.status);
             return (await res.json()).feed.results.map((s, i) => li(i, s.url, s.name, s.artistName)).join('');
           }
+          // مصر والهند من أداة تانية: طلب واحد للبلدين (حوالي 65 سنت للتشغيلة)
+          async function localReels() {
+            const call = async (url, opts = {}) => {
+              const res = await fetch('https://api.apify.com/v2/' + url, {
+                ...opts,
+                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                signal: AbortSignal.timeout(90000)
+              });
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              return res.json();
+            };
+            let run = (await call('acts/automation-lab~instagram-trending-reels-audio/runs?waitForFinish=60&maxTotalChargeUsd=1', {
+              method: 'POST',
+              body: JSON.stringify({ countries: ['EG', 'IN'], maxSounds: 6, topReelsPerSound: 0 })
+            })).data;
+            for (let i = 0; i < 20 && ['READY', 'RUNNING'].includes(run.status); i++)
+              run = (await call('actor-runs/' + run.id + '?waitForFinish=60')).data;
+            console.log('local reels: ' + run.status);
+            const rows = await call('datasets/' + run.defaultDatasetId + '/items');
+            const out = {};
+            for (const x of rows) {
+              if (!x.title || !x.audioUrl) continue;
+              (out[String(x.country).toLowerCase()] ||= []).push(x);
+            }
+            return out;
+          }
+          let local = {};
+          if (token) {
+            try { local = await localReels(); }
+            catch (e) { console.log('local reels: ' + e.message); }
+          }
           let ok = 0, sections = '';
           for (const [lang, country, code] of COUNTRIES) {
             let items = '', source = '';
+            if (local[code]) {
+              items = local[code].map((s, i) => li(i, s.audioUrl, s.isOriginalAudio ? 'صوت أصلي' : s.title,
+                (s.artist || '') + (s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''))).join('');
+              source = 'ريلز إنستجرام';
+            }
+            console.log(code + ' local rows: ' + (local[code]?.length || 0));
             if (token && REELS.includes(code)) {
               try { items = await reels(code); source = 'ريلز إنستجرام'; }
               catch (e) { console.log('reels ' + code + ': ' + e.message); }
