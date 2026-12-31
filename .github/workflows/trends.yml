@@ -43,7 +43,9 @@ jobs:
           const li = (i, url, name, sub) =>
             `<li><b>${i + 1}</b><a href="${esc(url)}" target="_blank" rel="noopener">` +
             `<span dir="auto">${esc(name)}</span><small dir="auto">${esc(sub)}</small></a></li>`;
-          async function reels(code) {
+          const originals = [];  // أصوات أصلية ترند، لسكشن الـ NGOs
+          const keep = (s, url, country) => originals.push({ url, name: s.artist || 'صوت أصلي', country });
+          async function reels(code, country) {
             const res = await fetch(API, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -51,7 +53,9 @@ jobs:
               signal: AbortSignal.timeout(300000)
             });
             if (!res.ok) throw new Error('HTTP ' + res.status);
-            return (await res.json()).filter(x => x.title && x.url).map((s, i) =>
+            const rows = (await res.json()).filter(x => x.title && x.url);
+            rows.filter(x => x.isOriginalSound).forEach(x => keep(x, x.url, country));
+            return rows.map((s, i) =>
               li(i, s.url, s.title, (s.artist || '') +
                 (s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''))).join('');
           }
@@ -96,13 +100,14 @@ jobs:
           for (const [lang, country, code] of COUNTRIES) {
             let items = '', source = '';
             if (local[code]) {
+              local[code].filter(x => x.isOriginalAudio).forEach(x => keep(x, x.audioUrl, country));
               items = local[code].map((s, i) => li(i, s.audioUrl, s.isOriginalAudio ? 'صوت أصلي' : s.title,
                 (s.artist || '') + (s.reelsCount ? ' · ' + Number(s.reelsCount).toLocaleString('en') + ' ريل' : ''))).join('');
               source = 'ريلز إنستجرام';
             }
             console.log(code + ' local rows: ' + (local[code]?.length || 0));
             if (token && REELS.includes(code)) {
-              try { items = await reels(code); source = 'ريلز إنستجرام'; }
+              try { items = await reels(code, country); source = 'ريلز إنستجرام'; }
               catch (e) { console.log('reels ' + code + ': ' + e.message); }
             }
             if (!items) {
@@ -112,6 +117,10 @@ jobs:
             if (items) ok++;
             else items = '<li class="err">مقدرتش أجيب البيانات</li>';
             sections += `<section><h2>${lang} · ${country}</h2><small>${source}</small><ol>${items}</ol></section>`;
+          }
+          if (originals.length) {
+            const items = originals.map((o, i) => li(i, o.url, o.name, o.country)).join('');
+            sections += `<section><h2>أصوات أصلية ترند للـ NGOs</h2><small>ريلز إنستجرام · اسمعوا الصوت قبل ما تستخدموه</small><ol>${items}</ol></section>`;
           }
           // لو كل البلاد فشلت، الصفحة القديمة تفضل منشورة
           if (!ok) throw new Error('كل البلاد فشلت');
