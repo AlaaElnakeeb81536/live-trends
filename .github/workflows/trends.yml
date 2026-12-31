@@ -1,8 +1,6 @@
 name: trends
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
   schedule:
     - cron: '0 7 * * 0'   # كل أحد 07:00 UTC (9 الصبح بتوقيت القاهرة شتاءً)
 permissions:
